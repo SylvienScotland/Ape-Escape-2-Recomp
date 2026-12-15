@@ -4204,3 +4204,20 @@ smoother". Still open: the remaining dips, and the mip-level bands on the floors
 - F6 (aspect) and the new F11 (borderless fullscreen) save the file. Leaving fullscreen refits the window to the
   current aspect. `ape2.ini` is git-ignored like pad.ini.
 - Run 0263 without APE2_* display variables: file created with the defaults, 3x applied, F6/F11 work (player).
+
+### 0242 - Game's 16:9 setting detected, any widescreen shape incl. ultra-wide (0075)
+
+- F8 writes EE RAM to `ramsnap_<n>.bin`; `tools/ramsnap_diff.py off.bin on.bin off.bin on.bin` lists the words that
+  follow a two-state setting. Four snapshots toggling the Options screen setting found:
+  - byte `0x3e06a4`: the 16:9 flag (options menu 0x23b2d0 stores it; 0x190518 and 0x24cf28 read it);
+  - word `0x534720` (`-0x4d0($gp)`): 2 in 4:3, 4 in 16:9;
+  - float `0x3b2164` (field 0xc4 of the struct at 0x3b20a0): 1.0 or 0.75, read by 45 functions.
+- The projection setup at 0x19fae8 stores 0x3b2164 each frame: 1.0, or in mode 4 the 0.75 constant at `0x52d99c`
+  (`-0x7254($gp)` in .lit4, no other reader).
+- The presenter follows the flag (only on changes, so F6 and the ape2.ini aspect at boot still work) and saves it.
+- New `widescreen_aspect` in ape2.ini (16:9 default, 21:9, 32:9, any W:H, or `monitor`; `APE2_WIDE_ASPECT`
+  overrides). The presenter shows the widescreen picture at that shape and writes (4/3)/aspect into 0x52d99c every
+  frame, so the game's own widescreen path widens the 3D view (Hor+) for any shape.
+- Run 0265: in-game 4:3 -> 16:9 switched the window both ways. Run 0266 at `monitor` (3440x1440, 2.39:1): player
+  "all good so far" - 3D proportions right, no edge pop-in reported. 2D UI is still the game's anamorphic stretch
+  (next: keep menus/fonts/HUD at their original shape).

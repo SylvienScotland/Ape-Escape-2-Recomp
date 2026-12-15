@@ -1,0 +1,153 @@
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index d4eef1e..69dcb2e 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -65,6 +65,41 @@ static std::atomic<bool> &ape2WideDisplay()
+     }()};
+     return wide;
+ }
++// 0075: width / height of the widescreen picture: "16:9" (default), "21:9", any "W:H", or "monitor" for the shape of
++// the monitor the window is on. APE2_WIDE_ASPECT, else ape2.ini widescreen_aspect.
++static float ape2ParseWideAspect(const std::string &value)
++{
++#if !defined(PLATFORM_VITA)
++    if (value == "monitor")
++    {
++        const int m = GetCurrentMonitor();
++        const int w = GetMonitorWidth(m), h = GetMonitorHeight(m);
++        return (w > 0 && h > 0) ? static_cast<float>(w) / static_cast<float>(h) : 16.0f / 9.0f;
++    }
++#endif
++    float w = 0.0f, h = 0.0f;
++    if (std::sscanf(value.c_str(), "%f:%f", &w, &h) == 2 && w > 0.0f && h > 0.0f)
++        return std::clamp(w / h, 4.0f / 3.0f, 4.0f);
++    return 16.0f / 9.0f;
++}
++static std::string &ape2WideAspectSetting()
++{
++    static std::string s = "16:9";
++    return s;
++}
++static float ape2WideAspect()
++{
++    static const float aspect = [] {
++        const char *e = std::getenv("APE2_WIDE_ASPECT");
++        return ape2ParseWideAspect((e && *e) ? std::string(e) : ape2WideAspectSetting());
++    }();
++    return aspect;
++}
++static float ape2DisplayAspect(bool wide)
++{
++    return wide ? ape2WideAspect() : 4.0f / 3.0f;
++}
++
+ // a windowed (not maximized / fullscreen) window keeps its height and takes the picture's width, so no bars
+ static void ape2FitWindowToAspect(bool wide)
+ {
+@@ -72,7 +107,7 @@ static void ape2FitWindowToAspect(bool wide)
+     if (IsWindowFullscreen() || IsWindowMaximized() || IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))
+         return;
+     const int h = GetScreenHeight();
+-    SetWindowSize(static_cast<int>(static_cast<float>(h) * (wide ? 16.0f / 9.0f : 4.0f / 3.0f) + 0.5f), h);
++    SetWindowSize(static_cast<int>(static_cast<float>(h) * ape2DisplayAspect(wide) + 0.5f), h);
+ #else
+     (void)wide;
+ #endif
+@@ -105,10 +140,12 @@ static void ape2SaveSettings()
+         return;
+     f << "# Ape Escape 2 recomp settings (edit freely; F6 and F11 in game save them here too).\n"
+          "# internal_resolution: 1-8 times the PS2's 512x448 (3 = 1536x1344, 4 = 2048x1792)\n"
+-         "# aspect: 4:3, or 16:9 together with the game's own 16:9 screen setting in Options (F6 toggles)\n"
++         "# aspect: 4:3, or 16:9 for widescreen; follows the game's own screen setting in Options (F6 toggles)\n"
++         "# widescreen_aspect: shape of the widescreen picture: 16:9, 21:9, 32:9, any W:H, or monitor\n"
+          "# fullscreen: 0 or 1, a borderless window over the whole monitor (F11 toggles)\n\n"
+       << "internal_resolution = " << s.scale << "\n"
+       << "aspect = " << s.aspect << "\n"
++      << "widescreen_aspect = " << ape2WideAspectSetting() << "\n"
+       << "fullscreen = " << (s.fullscreen ? 1 : 0) << "\n";
+ }
+ static void ape2SetEnv(const char *name, const std::string &value)
+@@ -145,6 +182,8 @@ static void ape2LoadSettings()
+             s.scale = std::clamp(std::atoi(value.c_str()), 1, 8);
+         else if (key == "aspect")
+             s.aspect = (value == "16:9" || value == "wide") ? "16:9" : "4:3";
++        else if (key == "widescreen_aspect")
++            ape2WideAspectSetting() = value.empty() ? "16:9" : value;
+         else if (key == "fullscreen")
+             s.fullscreen = value == "1" || value == "true";
+     }
+@@ -156,8 +195,9 @@ static void ape2LoadSettings()
+         s.aspect = (std::strcmp(e, "16:9") == 0 || std::strcmp(e, "wide") == 0) ? "16:9" : "4:3";
+     else
+         ape2SetEnv("APE2_ASPECT", s.aspect);
+-    std::fprintf(stderr, "[settings] %s: internal_resolution %d, aspect %s, fullscreen %d\n", ape2SettingsPath().c_str(),
+-                 s.scale, s.aspect.c_str(), s.fullscreen ? 1 : 0);
++    std::fprintf(stderr, "[settings] %s: internal_resolution %d, aspect %s, widescreen_aspect %s, fullscreen %d\n",
++                 ape2SettingsPath().c_str(), s.scale, s.aspect.c_str(), ape2WideAspectSetting().c_str(),
++                 s.fullscreen ? 1 : 0);
+ }
+ 
+ struct ElfHeader
+@@ -2863,7 +2903,7 @@ void PS2Runtime::run()
+         // 4:3 box instead of keeping the source pixel aspect (Ape Escape 2 recomp patch 0011).
+         // 0072: with the game's own 16:9 screen option it draws an anamorphic picture for a widescreen TV to
+         // stretch; APE2_ASPECT=16:9 (or F6 in game) shows it in a 16:9 box.
+-        const float kDisplayAspect = ape2WideDisplay().load(std::memory_order_relaxed) ? 16.0f / 9.0f : 4.0f / 3.0f;
++        const float kDisplayAspect = ape2DisplayAspect(ape2WideDisplay().load(std::memory_order_relaxed));
+         const float dstHeight = std::min(screenHeight, screenWidth / kDisplayAspect);
+         const float dstWidth = dstHeight * kDisplayAspect;
+         const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
+@@ -2923,6 +2963,33 @@ void PS2Runtime::run()
+             }
+         }
+ 
++        {
++            // 0075: follow the game's own 16:9 screen option. The options menu (0x23b2d0) stores it as a byte at
++            // 0x3e06a4 and the projection setup (0x190518) reads it. Acting only on changes keeps F6 as an override
++            // and keeps the ape2.ini aspect at boot (the byte is 0 until the save is loaded).
++            // 0075: the game's 16:9 mode narrows its view by the 0.75 constant at 0x52d99c (only reader: the
++            // projection setup at 0x19fae8, which stores it to 0x3b2164 for the projection and culling code). Writing
++            // (4/3) / widescreen_aspect there widens the 3D view to any picture shape (21:9 etc.).
++            {
++                const float hscale = (4.0f / 3.0f) / ape2WideAspect();
++                std::memcpy(m_memory.getRDRAM() + 0x52d99c, &hscale, sizeof(hscale));
++            }
++            static uint8_t lastGameWide = 0;
++            const uint8_t gameWide = m_memory.getRDRAM()[0x3e06a4] != 0 ? 1 : 0;
++            if (gameWide != lastGameWide)
++            {
++                lastGameWide = gameWide;
++                if (ape2WideDisplay().load(std::memory_order_relaxed) != (gameWide != 0))
++                {
++                    ape2WideDisplay().store(gameWide != 0, std::memory_order_relaxed);
++                    if (!ape2Settings().fullscreen)
++                        ape2FitWindowToAspect(gameWide != 0);
++                    ape2Settings().aspect = gameWide ? "16:9" : "4:3";
++                    ape2SaveSettings();
++                    std::fprintf(stderr, "[display] game screen option: %s picture\n", gameWide ? "16:9" : "4:3");
++                }
++            }
++        }
+         if (IsKeyPressed(KEY_F6))
+         {
+             const bool wide = !ape2WideDisplay().load(std::memory_order_relaxed);
+@@ -2948,6 +3015,19 @@ void PS2Runtime::run()
+             g_ape2FrameDumpBurst.store(60);
+             std::fprintf(stderr, "[frame:dump] F9: dumping the next 60 frames\n");
+         }
++        if (IsKeyPressed(KEY_F8))
++        {
++            // 0075: F8 writes EE RAM to ramsnap_<n>.bin (snapshots to diff while changing a game setting).
++            static int snapIndex = 0;
++            char name[32];
++            std::snprintf(name, sizeof(name), "ramsnap_%d.bin", snapIndex++);
++            if (FILE *f = std::fopen(name, "wb"))
++            {
++                std::fwrite(m_memory.getRDRAM(), 1, PS2_RAM_SIZE, f);
++                std::fclose(f);
++                std::fprintf(stderr, "[ramsnap] F8: wrote %s\n", name);
++            }
++        }
+ 
+         if (WindowShouldClose())
+         {
