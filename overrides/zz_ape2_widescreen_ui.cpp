@@ -35,7 +35,7 @@
 // player's setting.
 //
 // APE2_UI_ASPECT_FIX=0 turns the 2D fix off (the game's own 16:9 2D), F3 toggles it. APE2_UI_LOG=1 logs each
-// owner's extent when it appears or moves, and edge clusters when they appear or change anchor.
+// owner's extent when it appears or moves, and small clusters when they appear or change anchor.
 
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
@@ -535,7 +535,7 @@ namespace
         for (Cluster &c : g_curClusters)
         {
             c.anchor = anchorFor(c);
-            if (!log || c.anchor == Anchor::Centre)
+            if (!log || c.maxX - c.minX > kMaxCluster)
                 continue;
             bool known = false;
             for (const Cluster &p : g_prevClusters)
@@ -564,8 +564,9 @@ namespace
         if (me.minX <= 0.01f && me.maxX >= 0.99f && me.minY <= 0.01f && me.maxY >= 0.99f)
             return false;
 
-        // the anchor of the cluster the item was in last frame (the one holding its centre, else one it touches);
-        // a new item: its own. Items wider than a cluster can be (panels) stay in the middle and join none.
+        // the anchor of the cluster the item was in last frame: the smallest one holding its centre (a wide
+        // cluster's box can hold separate small ones), else one it touches; a new item: its own. Items wider than
+        // a cluster can be (panels) stay in the middle and join none.
         Anchor anchor = Anchor::Centre;
         if (me.maxX - me.minX <= kMaxCluster)
         {
@@ -573,15 +574,25 @@ namespace
             const float cx = 0.5f * (me.minX + me.maxX), cy = 0.5f * (me.minY + me.maxY);
             const Cluster centre{cx, cx, cy, cy, Anchor::Centre};
             const Cluster *found = nullptr;
+            float foundArea = 1e30f;
+            bool holds = false;
             for (const Cluster &p : g_prevClusters)
             {
+                const float area = (p.maxX - p.minX) * (p.maxY - p.minY);
                 if (cx >= p.minX && cx <= p.maxX && cy >= p.minY && cy <= p.maxY)
                 {
-                    found = &p;
-                    break;
+                    if (!holds || area < foundArea)
+                    {
+                        found = &p;
+                        foundArea = area;
+                    }
+                    holds = true;
                 }
-                if (!found && touches(p, centre))
+                else if (!holds && touches(p, centre) && area < foundArea)
+                {
                     found = &p;
+                    foundArea = area;
+                }
             }
             anchor = found ? found->anchor : anchorFor(me);
         }
