@@ -1,0 +1,364 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 7ab8ec2..d947403 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -2,6 +2,7 @@
+ #include <string>
+ #include <cstdio>
+ #include <unordered_map>
++#include <vector>
+ #include <deque>
+ #include <array>
+ #include "runtime/ee_scheduler.h"
+@@ -582,6 +583,24 @@ static int g_ape2CheckpointHold = 0;
+ static uint64_t g_ape2VsyncCycle = 0;
+ static std::chrono::steady_clock::time_point g_ape2VsyncHost{};
+ static bool g_ape2VsyncValid = false;
++// 0076: invocation stacks of deleted threads, for reuse. A stack is reserved per (thread, depth) and was never
++// given back, so a game that keeps creating threads (each movie plays on new ones) ran out after ~60 movies
++// (about 40 minutes of the title screen's attract loop).
++static std::vector<uint32_t> s_freeInvocationStacks;
++static void releaseInvocationStacks(std::unordered_map<uint64_t, uint32_t> &tops, int threadId)
++{
++    for (auto it = tops.begin(); it != tops.end();)
++    {
++        if (static_cast<uint32_t>(it->first >> 32u) == static_cast<uint32_t>(threadId))
++        {
++            s_freeInvocationStacks.push_back(it->second);
++            it = tops.erase(it);
++        }
++        else
++            ++it;
++    }
++}
++
+ void ape2HoldCheckpoints(int delta)
+ {
+     g_ape2CheckpointHold += delta;
+@@ -770,6 +789,7 @@ int EeScheduler::deleteThread(int id, uint32_t &ownedStack)
+     {
+         ownedStack = it->second.stack;
+     }
++    releaseInvocationStacks(m_invocationStackTops, id);
+     m_threads.erase(it);
+     publishSnapshot();
+     return KE_OK;
+@@ -881,6 +901,7 @@ namespace
+     m_currentThreadId = 0;
+     if (deleteThreadRecord && id != kMainThreadId)
+     {
++        releaseInvocationStacks(m_invocationStackTops, id);
+         m_threads.erase(id);
+     }
+     if (ownedStack != 0u)
+@@ -1604,7 +1625,19 @@ uint32_t EeScheduler::invocationStackTop()
+         return existing->second;
+     }
+     constexpr uint32_t kInvocationStackSize = 0x4000u;
+-    const uint32_t top = m_runtime.reserveAsyncCallbackStack(kInvocationStackSize, 16u);
++    uint32_t top = 0u;
++    if (!s_freeInvocationStacks.empty())
++    {
++        top = s_freeInvocationStacks.back();
++        s_freeInvocationStacks.pop_back();
++    }
++    else
++    {
++        top = m_runtime.reserveAsyncCallbackStack(kInvocationStackSize, 16u);
++        static uint32_t reserved = 0;
++        if (top != 0u && (++reserved & 7u) == 0u)
++            std::fprintf(stderr, "[ee] invocation stacks reserved: %u\n", reserved);
++    }
+     if (top == 0u)
+     {
+         throw std::runtime_error("EE invocation stack space exhausted");
+diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+index 3c65356..d5e1a43 100644
+--- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+@@ -1705,6 +1705,9 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
+     recordRegisterDebugEventUnlocked(regAddr, value);
+ }
+ 
++std::atomic<int> g_ape2DrawLogArm{0};
++extern thread_local int g_ape2GifPath; // ps2_gif_arbiter.cpp
++extern thread_local int g_ape2Vu1Prog;  // ps2_memory.cpp
+ namespace
+ {
+     // APE2_DRAW_LOG=<first vsync>,<count>: per vsync, one line per distinct draw state with its primitive
+@@ -1716,10 +1719,12 @@ namespace
+         int x0 = 1 << 30, y0 = 1 << 30, x1 = -(1 << 30), y1 = -(1 << 30);
+         uint32_t order = 0;
+         uint64_t z0 = ~0ull, z1 = 0;
++        float q0 = 1e30f, q1 = -1e30f; // 0076: perspective divisor range (flat 2D keeps it constant)
+     };
+     void ape2DrawLog(uint64_t vsync, const GSPrimitiveBatch &batch)
+     {
+-        static const std::pair<uint64_t, uint64_t> range = []
++        // 0076: F7 (g_ape2DrawLogArm) logs the next vsync; each state also records its GIF path (1 VU1, 2 VIF1, 3 GIF)
++        static std::pair<uint64_t, uint64_t> range = []
+         {
+             const char *e = std::getenv("APE2_DRAW_LOG");
+             if (!e)
+@@ -1740,8 +1745,8 @@ namespace
+             for (const auto &[key, e] : entries)
+             {
+                 char t[160];
+-                std::snprintf(t, sizeof(t), " n=%u rect=(%d,%d)-(%d,%d) z=%llx-%llx", e.count, e.x0, e.y0, e.x1, e.y1,
+-                              static_cast<unsigned long long>(e.z0), static_cast<unsigned long long>(e.z1));
++                std::snprintf(t, sizeof(t), " n=%u rect=(%d,%d)-(%d,%d) z=%llx-%llx q=%g-%g", e.count, e.x0, e.y0, e.x1,
++                              e.y1, static_cast<unsigned long long>(e.z0), static_cast<unsigned long long>(e.z1), e.q0, e.q1);
+                 lines.emplace_back(e.order, key + t);
+             }
+             std::sort(lines.begin(), lines.end());
+@@ -1751,6 +1756,12 @@ namespace
+             entries.clear();
+             order = 0;
+         };
++        if (g_ape2DrawLogArm.exchange(0, std::memory_order_relaxed) != 0)
++            range = {vsync + 1, 1ull};
++        // APE2_DRAW_LOG_EVERY=<n>: also one vsync in every n
++        static const uint64_t every = std::getenv("APE2_DRAW_LOG_EVERY") ? std::strtoull(std::getenv("APE2_DRAW_LOG_EVERY"), nullptr, 0) : 0ull;
++        if (every != 0u && vsync % every == 0u && vsync != current && !(vsync >= range.first && vsync < range.first + range.second))
++            range = {vsync, 1ull};
+         const bool inRange = vsync >= range.first && vsync < range.first + range.second;
+         if (vsync != current)
+         {
+@@ -1784,8 +1795,8 @@ namespace
+         }
+         char key[512];
+         std::snprintf(key, sizeof(key),
+-                      "fbp=%x fbmsk=%08x prim=%u tme=%u abe=%u fge=%u ctx=%u tex=%x/%x/w%u tfx=%u tcc=%u alpha=%llx test=%llx zbp=%x zpsm=%x zmsk=%u fba=%llu pabe=%u fog=%02x%02x%02x col0=%02x%02x%02x%02x f0=%02x",
+-                      c.frame.fbp, c.frame.fbmsk, static_cast<unsigned>(st.prim.type), st.prim.tme, st.prim.abe, st.prim.fge,
++                      "path=%d vu=%x fst=%u fbp=%x fbmsk=%08x prim=%u tme=%u abe=%u fge=%u ctx=%u tex=%x/%x/w%u tfx=%u tcc=%u alpha=%llx test=%llx zbp=%x zpsm=%x zmsk=%u fba=%llu pabe=%u fog=%02x%02x%02x col0=%02x%02x%02x%02x f0=%02x",
++                      g_ape2GifPath, g_ape2Vu1Prog, st.prim.fst ? 1u : 0u, c.frame.fbp, c.frame.fbmsk, static_cast<unsigned>(st.prim.type), st.prim.tme, st.prim.abe, st.prim.fge,
+                       st.prim.ctxt, c.tex0.tbp0, c.tex0.psm, c.tex0.tbw, c.tex0.tfx, c.tex0.tcc,
+                       static_cast<unsigned long long>(c.alpha), static_cast<unsigned long long>(c.test), c.zbuf.zbp, c.zbuf.psm, c.zbuf.zmask,
+                       static_cast<unsigned long long>(c.fba & 1ull), st.pabe, st.fogR, st.fogG, st.fogB, v.r, v.g, v.b, v.a, v.fog);
+@@ -1802,6 +1813,8 @@ namespace
+             e.y1 = std::max(e.y1, y);
+             e.z0 = std::min<uint64_t>(e.z0, static_cast<uint64_t>(batch.vertices[i].z));
+             e.z1 = std::max<uint64_t>(e.z1, static_cast<uint64_t>(batch.vertices[i].z));
++            e.q0 = std::min(e.q0, batch.vertices[i].q);
++            e.q1 = std::max(e.q1, batch.vertices[i].q);
+         }
+     }
+ }
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 49854bd..e070b59 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -2292,13 +2292,24 @@ void PS2Memory::gsFrameMark()
+     m_gsSyncWaitUs[0].fetch_add(gsWorkerNowUs() - t0, std::memory_order_relaxed);
+ }
+ 
++extern thread_local int g_ape2GifPath; // ps2_gif_arbiter.cpp: GIF path of the packet being processed
++// 0076: start address of the VU1 microprogram that made the current PATH1 packet (set at MSCAL; on the GS thread
++// restored from the queued packet). -1 = unknown.
++thread_local int g_ape2Vu1Prog = -1;
++
+ bool PS2Memory::deferGsPacket(const uint8_t *data, uint32_t sizeBytes)
+ {
+     if (!m_gsThreadEnabled || !t_onGsWorker)
+         return false;
+     const size_t at = m_gsBatch.size();
+     m_gsBatch.resize(at + 4u + sizeBytes);
+-    std::memcpy(m_gsBatch.data() + at, &sizeBytes, 4u);
++    // 0076: bits 28-29 carry the GIF path the arbiter set on this thread, restored on the GS thread. PATH1
++    // packets (VU1 memory, < 64 KB) also carry the VU1 program start / 8 + 1 in bits 16-27.
++    const uint32_t path = static_cast<uint32_t>(g_ape2GifPath & 3);
++    uint32_t header = sizeBytes | (path << 28);
++    if (path == 1u && sizeBytes < 0x10000u && g_ape2Vu1Prog >= 0)
++        header |= ((static_cast<uint32_t>(g_ape2Vu1Prog) / 8u + 1u) & 0xFFFu) << 16;
++    std::memcpy(m_gsBatch.data() + at, &header, 4u);
+     std::memcpy(m_gsBatch.data() + at + 4u, data, sizeBytes);
+     return true;
+ }
+@@ -2356,6 +2367,18 @@ void PS2Memory::gsThreadMain()
+                 at += 16u;
+                 continue;
+             }
++            g_ape2GifPath = static_cast<int>((size >> 28) & 3u);
++            if (g_ape2GifPath == 1)
++            {
++                const uint32_t prog = (size >> 16) & 0xFFFu;
++                g_ape2Vu1Prog = prog ? static_cast<int>((prog - 1u) * 8u) : -1;
++                size &= 0xFFFFu;
++            }
++            else
++            {
++                g_ape2Vu1Prog = -1;
++                size &= 0x0FFFFFFFu;
++            }
+             m_gsPacketFn(batch.data() + at + 4u, size);
+             at += 4u + size;
+         }
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 69dcb2e..c1f0ef8 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -887,6 +887,8 @@ bool PS2Runtime::syncCoreSubsystems()
+     m_memory.setGifArbiter(&m_gifArbiter);
+     m_memory.setVu1MscalCallback([this](uint32_t startPC, uint32_t top, uint32_t itop)
+                                  {
++                                     extern thread_local int g_ape2Vu1Prog; // ps2_memory.cpp (0076 draw log)
++                                     g_ape2Vu1Prog = static_cast<int>(startPC);
+                                      R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
+                                      // on the GS worker (patch 0043) the EE context belongs to another thread:
+                                      // VPU-STAT D/T bits go to a private copy
+@@ -1652,6 +1654,18 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
+     }
+ }
+ 
++// 0076 (diagnostic): F4 records every guest call target for 2 s into calls_<n>.txt ("target count"), to find
++// the functions that only run while some UI is on screen (diff two recordings).
++static std::atomic<bool> g_ape2CallRecOn{false};
++// 0076: F3 toggles the widescreen 2D fix (overrides/zz_ape2_widescreen_ui.cpp reads it)
++std::atomic<bool> g_ape2UiFixOn{true};
++// 0076: the player's screen setting for the game (1 16:9, 0 4:3, -1 not known yet), applied by the override on
++// the game thread; and a change made in the game's Options menu, reported back by the override (-1 none)
++std::atomic<int> g_ape2WantWide{-1};
++std::atomic<int> g_ape2GameMenuWide{-1};
++static std::mutex g_ape2CallRecMutex;
++static std::unordered_map<uint32_t, uint32_t> g_ape2CallRecCounts;
++
+ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+                                      R5900Context *ctx,
+                                      uint32_t targetPc,
+@@ -1671,6 +1685,12 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+         return false;
+     }
+ 
++    if (isCall && g_ape2CallRecOn.load(std::memory_order_relaxed))
++    {
++        std::lock_guard<std::mutex> lock(g_ape2CallRecMutex);
++        ++g_ape2CallRecCounts[targetPc];
++    }
++
+     if (!isCall)
+     {
+         if (!hasFunction(targetPc))
+@@ -2964,9 +2984,10 @@ void PS2Runtime::run()
+         }
+ 
+         {
+-            // 0075: follow the game's own 16:9 screen option. The options menu (0x23b2d0) stores it as a byte at
+-            // 0x3e06a4 and the projection setup (0x190518) reads it. Acting only on changes keeps F6 as an override
+-            // and keeps the ape2.ini aspect at boot (the byte is 0 until the save is loaded).
++            // 0076: the game's 16:9 screen option (byte 0x3e06a4 + mode word 0x534720) follows the player's setting
++            // from boot (ape2.ini aspect / F6): overrides/zz_ape2_widescreen_ui.cpp applies g_ape2WantWide on the
++            // game thread every frame, so the title and load screens are widescreen too. A change in the game's
++            // Options menu comes back through g_ape2GameMenuWide and becomes the setting.
+             // 0075: the game's 16:9 mode narrows its view by the 0.75 constant at 0x52d99c (only reader: the
+             // projection setup at 0x19fae8, which stores it to 0x3b2164 for the projection and culling code). Writing
+             // (4/3) / widescreen_aspect there widens the 3D view to any picture shape (21:9 etc.).
+@@ -2974,21 +2995,17 @@ void PS2Runtime::run()
+                 const float hscale = (4.0f / 3.0f) / ape2WideAspect();
+                 std::memcpy(m_memory.getRDRAM() + 0x52d99c, &hscale, sizeof(hscale));
+             }
+-            static uint8_t lastGameWide = 0;
+-            const uint8_t gameWide = m_memory.getRDRAM()[0x3e06a4] != 0 ? 1 : 0;
+-            if (gameWide != lastGameWide)
++            const int menuWide = g_ape2GameMenuWide.exchange(-1);
++            if (menuWide >= 0 && ape2WideDisplay().load(std::memory_order_relaxed) != (menuWide != 0))
+             {
+-                lastGameWide = gameWide;
+-                if (ape2WideDisplay().load(std::memory_order_relaxed) != (gameWide != 0))
+-                {
+-                    ape2WideDisplay().store(gameWide != 0, std::memory_order_relaxed);
+-                    if (!ape2Settings().fullscreen)
+-                        ape2FitWindowToAspect(gameWide != 0);
+-                    ape2Settings().aspect = gameWide ? "16:9" : "4:3";
+-                    ape2SaveSettings();
+-                    std::fprintf(stderr, "[display] game screen option: %s picture\n", gameWide ? "16:9" : "4:3");
+-                }
++                ape2WideDisplay().store(menuWide != 0, std::memory_order_relaxed);
++                if (!ape2Settings().fullscreen)
++                    ape2FitWindowToAspect(menuWide != 0);
++                ape2Settings().aspect = menuWide ? "16:9" : "4:3";
++                ape2SaveSettings();
++                std::fprintf(stderr, "[display] game Options screen setting: %s picture\n", menuWide ? "16:9" : "4:3");
+             }
++            g_ape2WantWide.store(ape2WideDisplay().load(std::memory_order_relaxed) ? 1 : 0);
+         }
+         if (IsKeyPressed(KEY_F6))
+         {
+@@ -3015,6 +3032,59 @@ void PS2Runtime::run()
+             g_ape2FrameDumpBurst.store(60);
+             std::fprintf(stderr, "[frame:dump] F9: dumping the next 60 frames\n");
+         }
++        {
++            static double recEnd = 0.0;
++            static int recIndex = 0;
++            if (IsKeyPressed(KEY_F4) && !g_ape2CallRecOn.load())
++            {
++                {
++                    std::lock_guard<std::mutex> lock(g_ape2CallRecMutex);
++                    g_ape2CallRecCounts.clear();
++                }
++                g_ape2CallRecOn.store(true);
++                recEnd = GetTime() + 2.0;
++                std::fprintf(stderr, "[calls] F4: recording calls_%d.txt for 2 s\n", recIndex);
++            }
++            if (g_ape2CallRecOn.load() && GetTime() >= recEnd)
++            {
++                g_ape2CallRecOn.store(false);
++                std::vector<std::pair<uint32_t, uint32_t>> rows;
++                {
++                    std::lock_guard<std::mutex> lock(g_ape2CallRecMutex);
++                    rows.assign(g_ape2CallRecCounts.begin(), g_ape2CallRecCounts.end());
++                }
++                std::sort(rows.begin(), rows.end());
++                char name[32];
++                std::snprintf(name, sizeof(name), "calls_%d.txt", recIndex++);
++                if (FILE *f = std::fopen(name, "w"))
++                {
++                    for (const auto &[pc, n] : rows)
++                        std::fprintf(f, "%08x %u\n", pc, n);
++                    std::fclose(f);
++                }
++                std::fprintf(stderr, "[calls] wrote %s (%zu functions)\n", name, rows.size());
++            }
++        }
++        if (IsKeyPressed(KEY_F3))
++        {
++            const bool on = !g_ape2UiFixOn.load();
++            g_ape2UiFixOn.store(on);
++            std::fprintf(stderr, "[ui] F3: widescreen 2D fix %s\n", on ? "on" : "off");
++        }
++        if (IsKeyPressed(KEY_F2))
++        {
++            // 0076: F2 saves the window as shot_<n>.png
++            static int shotIndex = 0;
++            const char *name = TextFormat("shot_%d.png", shotIndex++);
++            TakeScreenshot(name);
++            std::fprintf(stderr, "[shot] F2: %s (2D fix %s)\n", name, g_ape2UiFixOn.load() ? "on" : "off");
++        }
++        if (IsKeyPressed(KEY_F7))
++        {
++            extern std::atomic<int> g_ape2DrawLogArm; // gs_frontend.cpp: [draw] log of the next vsync
++            g_ape2DrawLogArm.store(1);
++            std::fprintf(stderr, "[draw] F7: logging the next frame\n");
++        }
+         if (IsKeyPressed(KEY_F8))
+         {
+             // 0075: F8 writes EE RAM to ramsnap_<n>.bin (snapshots to diff while changing a game setting).
+diff --git a/ps2xRuntime/src/runner/register_functions.cpp b/ps2xRuntime/src/runner/register_functions.cpp
+index 85cc2e3..2af582f 100644
+--- a/ps2xRuntime/src/runner/register_functions.cpp
++++ b/ps2xRuntime/src/runner/register_functions.cpp
+@@ -1,7 +1,7 @@
+-#include "ps2_runtime.h"
+-#include "runtime/ps2_memory.h"
+-
+-extern const uint32_t g_ps2RecompiledFunctionTableBase = 0x00000000u;
+-extern const uint32_t g_ps2RecompiledFunctionTableEnd = 0x01000000u;
+-extern const uint32_t g_ps2RecompiledFunctionTableSlotCount = (g_ps2RecompiledFunctionTableEnd - g_ps2RecompiledFunctionTableBase) >> 2;
++#include "ps2_runtime.h"
++#include "runtime/ps2_memory.h"
++
++extern const uint32_t g_ps2RecompiledFunctionTableBase = 0x00000000u;
++extern const uint32_t g_ps2RecompiledFunctionTableEnd = 0x01000000u;
++extern const uint32_t g_ps2RecompiledFunctionTableSlotCount = (g_ps2RecompiledFunctionTableEnd - g_ps2RecompiledFunctionTableBase) >> 2;
+ PS2Runtime::RecompiledFunction g_ps2RecompiledFunctionTable[g_ps2RecompiledFunctionTableSlotCount] = {};
+\ No newline at end of file

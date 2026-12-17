@@ -5,6 +5,27 @@ Static recompilation of Ape Escape 2 (PS2, USA) to native PC using
 
 Contains no game data. You must supply your own legally dumped disc.
 
-Status: boots through memory card check, presents screen and (skipped) intro movie into the in-engine 3D intro; very slow. See docs/LOG.md.
+Status: playable at 60 fps with audio, movies and GPU rendering at a higher internal resolution; widescreen and
+ultra-wide with the 2D (menus, text, HUD) kept at its original shape is in progress. See docs/LOG.md.
+
+## Settings and keys
+
+`ape2.ini` (next to where the game is started; written with the defaults on the first run):
+
+| Setting | Values |
+| --- | --- |
+| `internal_resolution` | 1-8 (default 3) |
+| `aspect` | `4:3` (original picture, side bars on a wide screen) or `16:9` (widescreen) |
+| `widescreen_aspect` | shape of the widescreen picture: `16:9` (default), `21:9`, any `W:H`, or `monitor` |
+| `fullscreen` | 0 or 1 |
+
+| Key | |
+| --- | --- |
+| F6 | switch between 4:3 (side bars) and widescreen; saved to `ape2.ini` |
+| F11 | borderless fullscreen; saved to `ape2.ini` |
+| F3 | widescreen 2D fix on/off (off: the game's own stretched 16:9 2D) |
+| F2 | screenshot (`shot_<n>.png`) |
+
+The game's own Options screen setting (4:3 / 16:9) is the same setting as F6.
 
 Ape Escape is copyright Sony Interactive Entertainment.

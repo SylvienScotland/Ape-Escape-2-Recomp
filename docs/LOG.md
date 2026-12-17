@@ -4221,3 +4221,26 @@ smoother". Still open: the remaining dips, and the mip-level bands on the floors
 - Run 0265: in-game 4:3 -> 16:9 switched the window both ways. Run 0266 at `monitor` (3440x1440, 2.39:1): player
   "all good so far" - 3D proportions right, no edge pop-in reported. 2D UI is still the game's anamorphic stretch
   (next: keep menus/fonts/HUD at their original shape).
+
+### 0243 - Widescreen 2D at its original shape (overrides/zz_ape2_widescreen_ui.cpp), crash fix (0076)
+
+- The game's 2D (menus, text, HUD) is a pool of 0x2C0 items (0x90 bytes, pointer at 0x5344F0, allocator 0x18A3F8),
+  turned into GS packets each frame by 0x18ABD8 (type 0) or 0x18A790 (type 2, its own GIF packet) from the walk
+  0x18B318. In 16:9 the game narrows widths and spacing by the 3D view's horizontal scale (0x3b2164) but keeps the
+  layout spread over the whole width, so menus spread out and the HUD stretches.
+- The override hooks all 50-odd functions that read 0x3b2164. Those that make pool items (learned: the allocator
+  runs inside them, or in the function that called them just before) read 1, so their 2D comes out exactly as in
+  4:3; the rest (3D view, 2D drawn through the 3D pipeline) keep the game's own value. Each item's corners are then
+  mapped by s = (4/3)/aspect: towards the middle, so menus keep their 4:3 shape; full-screen fades stay. Items that
+  touch make clusters; a small cluster centred in the outer quarter of the 4:3 screen (flame and cookies, lives,
+  gadget buttons, button prompts) goes to that edge. No per-function HUD lists.
+- The game's screen setting (byte 0x3e06a4, mode word 0x534720) follows the player's setting (ape2.ini aspect / F6)
+  from boot, so the title and load screens are widescreen too; a change in the game's Options menu (0x23B270) is
+  reported back and saved. F6 / `aspect = 4:3` gives the original picture with side bars.
+- Crash after ~40 minutes on the title screen: every new EE thread (movies play on new ones) reserved a fresh
+  invocation stack per call depth and deleted threads never gave them back. Freed stacks are now reused.
+- Tools: F2 screenshot (shot_<n>.png), F3 2D fix on/off, F4 records guest call targets for 2 s (calls_<n>.txt,
+  tools/calls_diff.py), F7 draw log of the next frame (each state with its GIF path and VU1 program),
+  APE2_DRAW_LOG_EVERY=n (one frame in n), APE2_UI_LOG=1 (owners, clusters, learned readers).
+- Runs 0296-0299: title, Options, Load screen, message boxes, hub HUD, gadget and pause menus right at 2.39:1
+  (3440x1440); 60 fps held. Not yet checked: Monkepedia, stages, other 2D drawn outside the pool.
