@@ -1,0 +1,27 @@
+--- a/ps2xRuntime/src/lib/ps2_debug_panel.cpp
++++ b/ps2xRuntime/src/lib/ps2_debug_panel.cpp
+@@ -19,6 +19,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <cstdint>
++#include <cstdlib>
+ #include <cstdio>
+ #include <cstring>
+ #include <filesystem>
+@@ -2206,6 +2207,16 @@
+         return;
+     }
+ 
++    // APE2_DEBUG_PANEL=0 (set by the launcher for players): the panel starts hidden; F1 still shows it
++    static bool startChecked = false;
++    if (!startChecked)
++    {
++        startChecked = true;
++        const char *panel = std::getenv("APE2_DEBUG_PANEL");
++        if (panel && panel[0] == '0')
++            m_visible = false;
++    }
++
+     if (IsKeyPressed(KEY_F1))
+     {
+         toggleVisible();

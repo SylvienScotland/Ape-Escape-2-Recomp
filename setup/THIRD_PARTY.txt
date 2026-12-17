@@ -1,0 +1,31 @@
+Ape Escape 2 Recompiled - third-party components
+=================================================
+
+Ape Escape is a trademark of Sony Interactive Entertainment. This is an unofficial fan project, not made or
+endorsed by Sony. You need your own copy of the game (a disc image of Ape Escape 2, USA, SLUS-20685): the setup
+program installs the game from it, and no game disc data is included in this download.
+
+game\ps2EntryRunner.exe
+  Built with PS2Recomp (https://github.com/ran-j/PS2Recomp), licensed under the GNU General Public License,
+  with this project's changes (https://github.com/SylvienScotland/Ape-Escape-2-Recomp: patches\ps2recomp,
+  overrides\). The source for this build is in those two repositories; see LICENSE-PS2Recomp.txt.
+
+Libraries shipped as DLLs in game\
+  FFmpeg (avcodec, avformat, avutil, avfilter, avdevice, swscale, swresample)   LGPL 2.1 or later, https://ffmpeg.org
+  SDL2                                                                       zlib licence, https://libsdl.org
+  OpenEXR, Imath                                                             BSD 3-Clause, https://openexr.com
+  FreeType                                                                   FreeType Licence, https://freetype.org
+  HarfBuzz                                                                   Old MIT licence, https://harfbuzz.github.io
+  Brotli                                                                     MIT, https://github.com/google/brotli
+  libjxl                                                                     BSD 3-Clause, https://github.com/libjxl/libjxl
+  libwebp                                                                    BSD 3-Clause, https://chromium.googlesource.com/webm/libwebp
+  zlib                                                                       zlib licence, https://zlib.net
+
+Built into the programs
+  raylib (with GLFW)        zlib licence, https://www.raylib.com
+  Dear ImGui                MIT, https://github.com/ocornut/imgui
+  rlImGui                   zlib licence, https://github.com/raylib-extras/rlImGui
+
+Fonts in Ape2Setup.exe
+  Luckiest Guy  by Astigmatic       Apache License 2.0      (fonts\LuckiestGuy-LICENSE.txt)
+  Fredoka       by the Fredoka Project Authors   SIL Open Font License 1.1   (fonts\Fredoka-OFL.txt)

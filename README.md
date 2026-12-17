@@ -8,6 +8,16 @@ Contains no game data. You must supply your own legally dumped disc.
 Status: playable at 60 fps with audio, movies and GPU rendering at a higher internal resolution; widescreen and
 ultra-wide with the 2D (menus, text, HUD) kept at its original shape is in progress. See docs/LOG.md.
 
+## Installing (players)
+
+Download a release, unzip it where the game should live, run `Ape2Setup.exe` and choose your Ape Escape 2 (USA)
+disc image. The setup checks the disc, unpacks it next to itself and makes shortcuts; afterwards it is the
+launcher: Play, settings, save import from PCSX2 memory cards (`.ps2` or folder cards) and updates from this
+repository's GitHub releases.
+
+Building the setup: `cmake -S setup -B out/setup` then `cmake --build out/setup --config Release`.
+A release zip: `tools\package_release.ps1 -Version v1.0.0` (needs the game and the setup built).
+
 ## Settings and keys
 
 `ape2.ini` (next to where the game is started; written with the defaults on the first run):

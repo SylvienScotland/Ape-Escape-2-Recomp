@@ -36,3 +36,5 @@ movie.txt
 perf.txt
 ps2_log.txt
 tail.txt
+dist/
+out_setup_*.log
