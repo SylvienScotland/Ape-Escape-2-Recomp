@@ -4244,3 +4244,13 @@ smoother". Still open: the remaining dips, and the mip-level bands on the floors
   APE2_DRAW_LOG_EVERY=n (one frame in n), APE2_UI_LOG=1 (owners, clusters, learned readers).
 - Runs 0296-0299: title, Options, Load screen, message boxes, hub HUD, gadget and pause menus right at 2.39:1
   (3440x1440); 60 fps held. Not yet checked: Monkepedia, stages, other 2D drawn outside the pool.
+
+### 0244 - "Now Loading" laid out right in widescreen
+
+- The boot "Now Loading..." looked doubled ("Nbow Lloaadlimg"): of its ten layers (glow, outline, fill), the first
+  one's first letter step was narrowed by the game's scale. The text routine 0x186AF8 makes a letter, then asks
+  0x23A6A0 for the step to the next one; 0x23A6A0 was only learned as a pool reader when the next letter was made,
+  one call too late, and the game keeps those items for the whole load.
+- The scale readers seen making pool items in earlier runs are now known from the start (they were learned in every
+  run anyway); learning still picks up any others.
+- Checked at 2.39:1: Now Loading clean, Ubi Soft / Sony / title unchanged.

@@ -231,10 +231,16 @@ namespace
     float g_gameScale = 0.0f;
 
     // Every function that reads the scale runs with one of two values: the pool readers (those that make pool
-    // items, directly or through what they call: learned on their first call, the text routines known from the
-    // start) see 1, since their items are mapped here; the others (2D drawn through the 3D pipeline: logo,
-    // panels, flame) see the game's own value and keep the game's own widescreen look.
-    std::unordered_set<uint32_t> g_poolReaders = {0x19A758u, 0x199F50u};
+    // items, directly or through what they call) see 1, since their items are mapped here; the others (2D drawn
+    // through the 3D pipeline: logo, panels, flame) see the game's own value and keep the game's own widescreen
+    // look. Pool readers are learned when their output goes into an item, which is one call late for a reader
+    // that runs after the item is made (0x23A6A0 gives the text routine 0x186AF8 the step to the next letter: the
+    // first "Now Loading" laid out its first step narrowed, and the game keeps those items for the whole load).
+    // So the readers seen making pool items in earlier runs, and the text routines, are known from the start.
+    std::unordered_set<uint32_t> g_poolReaders = {
+        0x19A758u, 0x199F50u, // text routines
+        0x195CE8u, 0x1998B8u, 0x1BD4C0u, 0x1BE8F8u, 0x1BF1D8u, 0x1C0780u, 0x1CA328u, 0x219C68u, 0x23A6A0u,
+        0x23C5E8u, 0x243608u, 0x247090u, 0x2694F0u, 0x32FC10u, 0x3320C8u, 0x332628u};
     constexpr int kMaxReaders = 32;
     thread_local uint32_t t_readers[kMaxReaders];
     thread_local int t_readerDepth = 0;
