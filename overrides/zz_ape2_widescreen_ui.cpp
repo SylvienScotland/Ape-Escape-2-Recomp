@@ -54,6 +54,7 @@
 
 void ape2HoldCheckpoints(int delta);    // EeScheduler.cpp: run hooked calls to completion
 extern std::atomic<bool> g_ape2UiFixOn; // ps2_runtime.cpp: F3 toggles this fix
+extern "C" __declspec(dllimport) short __stdcall GetAsyncKeyState(int key); // user32: F5 dump (APE2_UI_LOG)
 extern std::atomic<int> g_ape2WantWide;      // ps2_runtime.cpp: player's screen setting (1 16:9, 0 4:3, -1 unknown)
 extern std::atomic<int> g_ape2GameMenuWide;  // ps2_runtime.cpp: set here when the game's Options menu changes it
 
@@ -165,13 +166,52 @@ namespace
         Cluster logged{0, 0, 0, 0, Anchor::Centre};                // last logged extent
         bool everLogged = false;
     };
-    constexpr float kJoin = 0.04f;       // items closer than this belong to one cluster
+    constexpr float kJoin = 0.02f;       // items closer than this belong to one cluster (the flame and cookies
+                                         // are 0.031 from the coin counter: they are two)
     constexpr float kMaxCluster = 0.4f;  // wider clusters are panels or menus: they stay in the middle
     constexpr float kEdgeBand = 0.25f;   // clusters centred this close to an edge go to that edge
 
     std::unordered_map<uint32_t, Owner> g_owners;
-    std::vector<Cluster> g_prevClusters; // last frame's, with their anchors
-    std::vector<Cluster> g_curClusters;  // this frame's, being built
+    std::vector<Cluster> g_clusters;     // this frame's, with their anchors
+    std::vector<Cluster> g_prevClusters; // last frame's (APE2_UI_LOG: new clusters are logged)
+    // full-width items (0..1 across): one alone is a band (the title logo, the copyright line) and is narrowed;
+    // full-width items that together cover most of the screen's height are a screen layer (the stage-clear and
+    // monkey-file wipes: one item of interlaced strips, or a few stacked) and stay
+    constexpr float kLayerCover = 0.85f;
+    bool fullWidth(const Cluster &c)
+    {
+        return c.minX <= 0.01f && c.maxX >= 0.99f;
+    }
+    bool fullScreen(const Cluster &c)
+    {
+        return fullWidth(c) && c.minY <= 0.01f && c.maxY >= 0.99f;
+    }
+    float heightCovered(std::vector<std::pair<float, float>> &bands)
+    {
+        std::sort(bands.begin(), bands.end());
+        float covered = 0.0f, end = 0.0f;
+        for (const auto &[lo, hi] : bands)
+        {
+            const float a = std::max(std::max(lo, end), 0.0f), b = std::min(hi, 1.0f);
+            if (b > a)
+                covered += b - a;
+            end = std::max(end, hi);
+        }
+        return covered;
+    }
+
+    // panels: items wider than a cluster can be, short of the full width (message boxes, speech bubbles). What
+    // sits inside one is its content and stays in the middle with it ("Save successful." starts in the outer
+    // quarter but belongs to its box, not to the HUD).
+    std::vector<Cluster> g_panels;
+    bool inPanel(const Cluster &c)
+    {
+        const float cx = 0.5f * (c.minX + c.maxX), cy = 0.5f * (c.minY + c.maxY);
+        for (const Cluster &p : g_panels)
+            if (cx >= p.minX && cx <= p.maxX && cy >= p.minY && cy <= p.maxY)
+                return true;
+        return false;
+    }
     uint32_t g_itemOwner[kPoolCount] = {};
 
     bool touches(const Cluster &a, const Cluster &b)
@@ -188,7 +228,7 @@ namespace
     }
     Anchor anchorFor(const Cluster &c)
     {
-        if (c.maxX - c.minX > kMaxCluster)
+        if (c.maxX - c.minX > kMaxCluster || inPanel(c))
             return Anchor::Centre;
         const float mid = 0.5f * (c.minX + c.maxX);
         return mid < kEdgeBand ? Anchor::Left : mid > 1.0f - kEdgeBand ? Anchor::Right : Anchor::Centre;
@@ -196,6 +236,15 @@ namespace
     const char *anchorName(Anchor a)
     {
         return a == Anchor::Left ? "left" : a == Anchor::Right ? "right" : "centre";
+    }
+
+    // APE2_UI_LOG: F5 writes every item of the next frame ([uidump]: owner, its 4:3 extent, where it went)
+    bool g_dump = false;
+    void dumpItem(const char *type, uint32_t owner, uint32_t item, const Cluster &me, bool placed, Anchor anchor)
+    {
+        if (g_dump)
+            std::fprintf(stderr, "[uidump] %s owner %06x item %07x x %.3f..%.3f y %.3f..%.3f -> %s\n", type, owner, item,
+                         me.minX, me.maxX, me.minY, me.maxY, placed ? anchorName(anchor) : "stays");
     }
     float mapX(Anchor a, float x, float s)
     {
@@ -240,7 +289,7 @@ namespace
     std::unordered_set<uint32_t> g_poolReaders = {
         0x19A758u, 0x199F50u, // text routines
         0x195CE8u, 0x1998B8u, 0x1BD4C0u, 0x1BE8F8u, 0x1BF1D8u, 0x1C0780u, 0x1CA328u, 0x219C68u, 0x23A6A0u,
-        0x23C5E8u, 0x243608u, 0x247090u, 0x2694F0u, 0x32FC10u, 0x3320C8u, 0x332628u};
+        0x23C5E8u, 0x243608u, 0x247090u, 0x2694F0u, 0x32FC10u, 0x3320C8u, 0x332628u, 0x24A888u, 0x237678u};
     constexpr int kMaxReaders = 32;
     thread_local uint32_t t_readers[kMaxReaders];
     thread_local int t_readerDepth = 0;
@@ -512,6 +561,12 @@ namespace
         g_ape2GameMenuWide.store(wide);
     }
 
+    // defined with the packet code below
+    void packetXs(const uint8_t *rdram, uint32_t at, uint32_t end, std::vector<uint32_t> &xs);
+    void addPending(const uint8_t *rdram, uint32_t item, const char *type, uint32_t start, uint32_t end);
+    void beginPending();
+    void placePending(uint8_t *rdram, bool log);
+
     // the per-frame walk: the player's screen setting is applied, last frame's clusters get their anchors
     void ape2_sprite_walk(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -538,109 +593,38 @@ namespace
             }
             e = Cluster{1e9f, -1e9f, 1e9f, -1e9f, Anchor::Centre};
         }
-        for (Cluster &c : g_curClusters)
-        {
-            c.anchor = anchorFor(c);
-            if (!log || c.maxX - c.minX > kMaxCluster)
-                continue;
-            bool known = false;
-            for (const Cluster &p : g_prevClusters)
-                if (p.anchor == c.anchor && touches(p, c))
-                    known = true;
-            if (!known)
-                std::fprintf(stderr, "[ui] cluster x %.3f..%.3f y %.3f..%.3f -> %s\n", c.minX, c.maxX, c.minY, c.maxY,
-                             anchorName(c.anchor));
-        }
-        g_prevClusters.swap(g_curClusters);
-        g_curClusters.clear();
         if (log)
             logDrawers();
+        static bool f5Down = false;
+        const bool f5 = log && (GetAsyncKeyState(0x74) & 0x8000) != 0;
+        g_dump = f5 && !f5Down;
+        f5Down = f5;
+        beginPending();
         runToReturn<sub_0018B318_0x18b318>(rdram, ctx, runtime);
+        placePending(rdram, log);
+        g_dump = false;
     }
 
-    // where a pool item goes (false: stays as it is); me: its extent this frame, 0..1 screen fractions
-    bool placeItem(const uint8_t *rdram, uint32_t item, const Cluster &me, Anchor &out)
-    {
-        const int idx = itemIndex(rdram, item);
-        const uint32_t key = idx >= 0 ? g_itemOwner[idx] : 0u;
-        grow(g_owners[key].extent, me);
-
-        // a full-screen item (fade, backdrop) still covers the whole screen; a full-width band (the title logo,
-        // the copyright line) is narrowed like the rest
-        if (me.minX <= 0.01f && me.maxX >= 0.99f && me.minY <= 0.01f && me.maxY >= 0.99f)
-            return false;
-
-        // the anchor of the cluster the item was in last frame: the smallest one holding its centre (a wide
-        // cluster's box can hold separate small ones), else one it touches; a new item: its own. Items wider than
-        // a cluster can be (panels) stay in the middle and join none.
-        Anchor anchor = Anchor::Centre;
-        if (me.maxX - me.minX <= kMaxCluster)
-        {
-            addToClusters(g_curClusters, me);
-            const float cx = 0.5f * (me.minX + me.maxX), cy = 0.5f * (me.minY + me.maxY);
-            const Cluster centre{cx, cx, cy, cy, Anchor::Centre};
-            const Cluster *found = nullptr;
-            float foundArea = 1e30f;
-            bool holds = false;
-            for (const Cluster &p : g_prevClusters)
-            {
-                const float area = (p.maxX - p.minX) * (p.maxY - p.minY);
-                if (cx >= p.minX && cx <= p.maxX && cy >= p.minY && cy <= p.maxY)
-                {
-                    if (!holds || area < foundArea)
-                    {
-                        found = &p;
-                        foundArea = area;
-                    }
-                    holds = true;
-                }
-                else if (!holds && touches(p, centre) && area < foundArea)
-                {
-                    found = &p;
-                    foundArea = area;
-                }
-            }
-            anchor = found ? found->anchor : anchorFor(me);
-        }
-        out = anchor;
-        return true;
-    }
-
+    // type 0 items: 0x18ABD8 turns the item into a sprite in a scratch buffer (its scale reads 1, so widths are
+    // not narrowed), which 0x189BE8 copies into the packet right after
+    uint32_t g_type0Item = 0;
     void ape2_sprite_packet(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        const uint32_t item = GPR_U32(ctx, 4) & 0x1FFFFF0u;
-        const uint32_t out = GPR_U32(ctx, 5) & 0x1FFFFFFu;
-        {
-            FlatScale flat(rdram);
-            runToReturn<sub_0018ABD8_0x18abd8>(rdram, ctx, runtime);
-        }
+        g_type0Item = GPR_U32(ctx, 4) & 0x1FFFFF0u;
+        FlatScale flat(rdram);
+        runToReturn<sub_0018ABD8_0x18abd8>(rdram, ctx, runtime);
+    }
 
-        if (rdram[kWideFlag] == 0 || !fixEnabled())
-            return;
-        const float s = readFloat(rdram, 0x52d99cu);
-        const float width = readFloat(rdram, 0x3DD250u) * 16.0f; // full screen in packet units
-        const float height = readFloat(rdram, 0x3DD254u) * 16.0f;
-        if (!(s > 0.1f && s < 1.0f) || !(width > 0.0f) || !(height > 0.0f))
-            return;
+    constexpr uint32_t kPacketPtr = 0x534bf0u + 0x1B50u; // gp + 0x1B50: where the next packet goes
 
-        // the game no longer narrows anything (its scale reads 1): every corner is mapped
-        static const uint32_t kX[4] = {0x38u, 0x3Cu, 0x40u, 0x44u};
-        Cluster me{1e9f, -1e9f, 1e9f, -1e9f, Anchor::Centre};
-        for (uint32_t off : kX)
-        {
-            const float x = static_cast<float>(readS16(rdram, out + off)) / width;
-            const float y = static_cast<float>(readS16(rdram, out + off + 2u)) / height;
-            grow(me, Cluster{x, x, y, y, Anchor::Centre});
-        }
-        Anchor anchor;
-        if (!placeItem(rdram, item, me, anchor))
-            return;
-        for (uint32_t off : kX)
-        {
-            const float x = static_cast<float>(readS16(rdram, out + off)) / width;
-            const int16_t nx = static_cast<int16_t>(std::lround(mapX(anchor, x, s) * width));
-            std::memcpy(rdram + out + off, &nx, 2);
-        }
+    void ape2_sprite_copy(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t item = g_type0Item;
+        g_type0Item = 0;
+        const uint32_t start = readU32(rdram, kPacketPtr) & 0x1FFFFF0u;
+        runToReturn<sub_00189BE8_0x189be8>(rdram, ctx, runtime);
+        if (item != 0 && rdram[kWideFlag] != 0 && fixEnabled())
+            addPending(rdram, item, "t0", start, readU32(rdram, kPacketPtr) & 0x1FFFFF0u);
     }
 
     // the X of every vertex (XYZ2 / XYZF2 / XYZ3 / XYZF3) in a packet: DMA tags each followed by two VIF codes,
@@ -690,52 +674,128 @@ namespace
         }
     }
 
-    // the other pool items (type 2): 0x18A790 writes their packet itself, at the packet pointer (gp + 0x1B50);
-    // its vertices are placed like any other item's (GIF coordinates carry the 0x7000 / 0x7200 offsets)
+    // this frame's items, placed when the walk is done, when every cluster is complete (a HUD element is at its
+    // edge from its first frame): the X of each vertex in the packet (GIF coordinates, 0x7000 offset)
+    struct Pending
+    {
+        uint32_t owner, item;
+        Cluster me;
+        uint32_t first, count; // into g_pendingXs
+        const char *type;
+    };
+    std::vector<Pending> g_pending;
+    std::vector<uint32_t> g_pendingXs;
+    void beginPending()
+    {
+        g_pending.clear();
+        g_pendingXs.clear();
+    }
+
+    void addPending(const uint8_t *rdram, uint32_t item, const char *type, uint32_t start, uint32_t end)
+    {
+        const float width = readFloat(rdram, 0x3DD250u) * 16.0f, height = readFloat(rdram, 0x3DD254u) * 16.0f;
+        if (end <= start || end - start > 0x10000u || !(width > 0.0f) || !(height > 0.0f))
+            return;
+        const size_t first = g_pendingXs.size();
+        packetXs(rdram, start, end, g_pendingXs);
+        if (g_pendingXs.size() == first)
+            return;
+        Cluster me{1e9f, -1e9f, 1e9f, -1e9f, Anchor::Centre};
+        for (size_t i = first; i < g_pendingXs.size(); ++i)
+        {
+            const uint32_t a = g_pendingXs[i];
+            const float x = (static_cast<float>(*reinterpret_cast<const uint16_t *>(rdram + a)) - 0x7000) / width;
+            const float y = (static_cast<float>(*reinterpret_cast<const uint16_t *>(rdram + a + 2)) - 0x7200) / height;
+            grow(me, Cluster{x, x, y, y, Anchor::Centre});
+        }
+        const int idx = itemIndex(rdram, item);
+        const uint32_t owner = idx >= 0 ? g_itemOwner[idx] : 0u;
+        grow(g_owners[owner].extent, me);
+        g_pending.push_back(Pending{owner, item, me, static_cast<uint32_t>(first),
+                                    static_cast<uint32_t>(g_pendingXs.size() - first), type});
+    }
+
+    // where this frame's items go: full-screen items and screen layers stay; panels (wide items) are narrowed
+    // towards the middle; small items make clusters, and each item goes where the smallest cluster holding its
+    // centre goes (a wide cluster's box can hold separate small ones)
+    void placePending(uint8_t *rdram, bool log)
+    {
+        const float s = readFloat(rdram, 0x52d99cu);
+        const float width = readFloat(rdram, 0x3DD250u) * 16.0f;
+        if (g_pending.empty() || rdram[kWideFlag] == 0 || !fixEnabled() || !(s > 0.1f && s < 1.0f) || !(width > 0.0f))
+            return;
+
+        std::vector<std::pair<float, float>> bands;
+        g_panels.clear();
+        g_clusters.clear();
+        for (const Pending &p : g_pending)
+        {
+            if (fullWidth(p.me))
+                bands.emplace_back(p.me.minY, p.me.maxY);
+            else if (p.me.maxX - p.me.minX > kMaxCluster)
+                g_panels.push_back(p.me);
+            else
+                addToClusters(g_clusters, p.me);
+        }
+        const bool layer = heightCovered(bands) >= kLayerCover;
+        for (Cluster &c : g_clusters)
+        {
+            c.anchor = anchorFor(c);
+            if (!log)
+                continue;
+            bool known = false;
+            for (const Cluster &q : g_prevClusters)
+                if (q.anchor == c.anchor && touches(q, c))
+                    known = true;
+            if (!known)
+                std::fprintf(stderr, "[ui] cluster x %.3f..%.3f y %.3f..%.3f -> %s\n", c.minX, c.maxX, c.minY, c.maxY,
+                             anchorName(c.anchor));
+        }
+        if (g_dump)
+            std::fprintf(stderr, "[uidump] frame: s %.3f, layer %d, %zu panels, %zu clusters\n", s, layer ? 1 : 0,
+                         g_panels.size(), g_clusters.size());
+
+        for (const Pending &p : g_pending)
+        {
+            const bool stays = fullScreen(p.me) || (fullWidth(p.me) && layer);
+            Anchor anchor = Anchor::Centre;
+            if (!stays && !fullWidth(p.me) && p.me.maxX - p.me.minX <= kMaxCluster)
+            {
+                const float cx = 0.5f * (p.me.minX + p.me.maxX), cy = 0.5f * (p.me.minY + p.me.maxY);
+                float best = 1e30f;
+                for (const Cluster &c : g_clusters)
+                {
+                    const float area = (c.maxX - c.minX) * (c.maxY - c.minY);
+                    if (cx >= c.minX && cx <= c.maxX && cy >= c.minY && cy <= c.maxY && area < best)
+                    {
+                        best = area;
+                        anchor = c.anchor;
+                    }
+                }
+            }
+            dumpItem(p.type, p.owner, p.item, p.me, !stays, anchor);
+            if (stays)
+                continue;
+            for (uint32_t i = p.first; i < p.first + p.count; ++i)
+            {
+                const uint32_t a = g_pendingXs[i];
+                const float x = (static_cast<float>(*reinterpret_cast<const uint16_t *>(rdram + a)) - 0x7000) / width;
+                const long nx = std::lround(mapX(anchor, x, s) * width + 0x7000);
+                const uint16_t v = static_cast<uint16_t>(std::clamp(nx, 0l, 0xFFFFl));
+                std::memcpy(rdram + a, &v, 2);
+            }
+        }
+        g_prevClusters.swap(g_clusters);
+    }
+
+    // the other pool items (type 2): 0x18A790 writes their packet itself, at the packet pointer
     void ape2_sprite_packet2(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        constexpr uint32_t kPacketPtr = 0x534bf0u + 0x1B50u;
         const uint32_t item = GPR_U32(ctx, 4) & 0x1FFFFF0u;
         const uint32_t start = readU32(rdram, kPacketPtr) & 0x1FFFFF0u;
         runToReturn<sub_0018A790_0x18a790>(rdram, ctx, runtime);
-        const uint32_t end = readU32(rdram, kPacketPtr) & 0x1FFFFF0u;
-
-        if (rdram[kWideFlag] == 0 || !fixEnabled() || end <= start || end - start > 0x10000u)
-            return;
-        const float s = readFloat(rdram, 0x52d99cu);
-        const float width = readFloat(rdram, 0x3DD250u) * 16.0f;
-        const float height = readFloat(rdram, 0x3DD254u) * 16.0f;
-        if (!(s > 0.1f && s < 1.0f) || !(width > 0.0f) || !(height > 0.0f))
-            return;
-        static thread_local std::vector<uint32_t> xs;
-        xs.clear();
-        packetXs(rdram, start, end, xs);
-        if (xs.empty())
-            return;
-        auto gx = [&](uint32_t a) { return (static_cast<float>(*reinterpret_cast<const uint16_t *>(rdram + a)) - 0x7000) / width; };
-        auto gy = [&](uint32_t a) { return (static_cast<float>(*reinterpret_cast<const uint16_t *>(rdram + a + 2)) - 0x7200) / height; };
-        Cluster me{1e9f, -1e9f, 1e9f, -1e9f, Anchor::Centre};
-        for (uint32_t a : xs)
-            grow(me, Cluster{gx(a), gx(a), gy(a), gy(a), Anchor::Centre});
-        static const bool log = std::getenv("APE2_UI_LOG") != nullptr;
-        if (log)
-        {
-            static std::unordered_set<uint32_t> seen;
-            const int idx = itemIndex(rdram, item);
-            const uint32_t key = idx >= 0 ? g_itemOwner[idx] : 0u;
-            if (seen.insert(key).second)
-                std::fprintf(stderr, "[ui] type-2 owner %06x verts %zu x %.3f..%.3f y %.3f..%.3f\n", key, xs.size(),
-                             me.minX, me.maxX, me.minY, me.maxY);
-        }
-        Anchor anchor;
-        if (!placeItem(rdram, item, me, anchor))
-            return;
-        for (uint32_t a : xs)
-        {
-            const float x = mapX(anchor, gx(a), s) * width + 0x7000;
-            const uint16_t nx = static_cast<uint16_t>(std::clamp(std::lround(x), 0l, 0xFFFFl));
-            std::memcpy(rdram + a, &nx, 2);
-        }
+        if (rdram[kWideFlag] != 0 && fixEnabled())
+            addPending(rdram, item, "t2", start, readU32(rdram, kPacketPtr) & 0x1FFFFF0u);
     }
 
     void ape2_widescreen_ui_apply(PS2Runtime &runtime)
@@ -743,6 +803,7 @@ namespace
         runtime.registerFunction(0x0018A790u, ape2_sprite_packet2);
         runtime.registerFunction(0x0018A3F8u, ape2_sprite_alloc);
         runtime.registerFunction(0x0018ABD8u, ape2_sprite_packet);
+        runtime.registerFunction(0x00189BE8u, ape2_sprite_copy);
         runtime.registerFunction(0x0018B318u, ape2_sprite_walk);
         // shared sprite helpers (and their thin wrappers): items belong to the caller
         runtime.registerFunction(0x002694F0u, ape2_helper<0x2694F0u, sub_002694F0_0x2694f0>);
@@ -808,6 +869,28 @@ namespace
         APE2_READER(0032FC10, 32fc10)
         APE2_READER(003320C8, 3320c8)
         APE2_READER(00332628, 332628)
+        // ... and those that read it through the view struct (0x3B20A0 + 0xC4): the speech bubble 0x24A888 and its
+        // portrait 0x237678 size themselves by it
+        APE2_READER(0014EDB0, 14edb0)
+        APE2_READER(0015CE58, 15ce58)
+        APE2_READER(00196A90, 196a90)
+        APE2_READER(00198828, 198828)
+        APE2_READER(00199260, 199260)
+        APE2_READER(001B3A70, 1b3a70)
+        APE2_READER(0020DFC8, 20dfc8)
+        APE2_READER(002297C0, 2297c0)
+        APE2_READER(00237678, 237678)
+        APE2_READER(0024A888, 24a888)
+        APE2_READER(0025F160, 25f160)
+        APE2_READER(0028DFD0, 28dfd0)
+        APE2_READER(002A4EE0, 2a4ee0)
+        APE2_READER(002B0770, 2b0770)
+        APE2_READER(002F6E80, 2f6e80)
+        APE2_READER(002F8098, 2f8098)
+        APE2_READER(0033A8C0, 33a8c0)
+        APE2_READER(0033AEC8, 33aec8)
+        APE2_READER(0033FDE8, 33fde8)
+        APE2_READER(003423B0, 3423b0)
 #undef APE2_READER
         if (std::getenv("APE2_UI_LOG"))
             runtime.registerFunction(0x0034A520u, ape2_packet_close);

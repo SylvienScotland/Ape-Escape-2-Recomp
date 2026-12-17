@@ -4254,3 +4254,17 @@ smoother". Still open: the remaining dips, and the mip-level bands on the floors
 - The scale readers seen making pool items in earlier runs are now known from the start (they were learned in every
   run anyway); learning still picks up any others.
 - Checked at 2.39:1: Now Loading clean, Ubi Soft / Sony / title unchanged.
+
+### 0245 - Widescreen 2D: screen layers, panel content, placement from the whole frame; F5 item dump
+
+- Items are placed when the 2D walk (0x18B318) is done, from that frame's complete layout: type 0 items are taken
+  from the packet 0x189BE8 copies them into (0x18ABD8 builds them in a scratch buffer), type 2 from 0x18A790's.
+- Full-width items that together cover 85% of the height are a screen layer and stay full width (the stage-clear
+  wipe: one item of interlaced strips; the monkey-file wipe: three stacked). A single full-width band (title logo,
+  copyright line) is still narrowed.
+- Small clusters whose centre lies in a panel (an item wider than a cluster, short of the full width) stay in the
+  middle with it: "Save successful." stays in its box instead of going to the left edge (user-checked).
+- Cluster join distance 0.04 -> 0.02. Readers through the view struct (0x3B20A0 + 0xC4) are hooked too (20).
+- APE2_UI_LOG=1: F5 writes every 2D item of the next frame ([uidump]: owner, 4:3 extent, where it went).
+- Still open: Natalie's speech bubble narrower than its text (owner 0x24A888's item is narrow in 4:3 already),
+  Monkepedia button diamond squeezed, a HUD element that starts in the middle and moves to its edge.
