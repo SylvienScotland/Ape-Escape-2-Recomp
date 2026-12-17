@@ -34,7 +34,7 @@
 // are widescreen too. A change made in the Options menu (0x23B270) is reported to the presenter and becomes the
 // player's setting.
 //
-// The 2D fix is off by default for now (the game's own 16:9 2D); APE2_UI_ASPECT_FIX=1 turns it on, F3 toggles it. APE2_UI_LOG=1 logs each
+// APE2_UI_ASPECT_FIX=0 turns the 2D fix off (the game's own 16:9 2D), F3 toggles it. APE2_UI_LOG=1 logs each
 // owner's extent when it appears or moves, and small clusters when they appear or change anchor.
 
 #include "ps2_runtime.h"
@@ -268,7 +268,9 @@ namespace
 
     bool fixEnabled()
     {
-        return g_ape2UiFixOn.load(std::memory_order_relaxed);
+        static const bool env =
+            !std::getenv("APE2_UI_ASPECT_FIX") || std::atoi(std::getenv("APE2_UI_ASPECT_FIX")) != 0;
+        return env && g_ape2UiFixOn.load(std::memory_order_relaxed);
     }
 
     constexpr uint32_t kWideFlag = 0x3e06a4u;
@@ -798,10 +800,6 @@ namespace
 
     void ape2_widescreen_ui_apply(PS2Runtime &runtime)
     {
-        // off for now (the game's own 16:9 2D) until the speech bubble, button prompts and HUD are right:
-        // APE2_UI_ASPECT_FIX=1 starts with it on, F3 toggles it
-        const char *fix = std::getenv("APE2_UI_ASPECT_FIX");
-        g_ape2UiFixOn.store(fix != nullptr && std::atoi(fix) != 0);
         runtime.registerFunction(0x0018A790u, ape2_sprite_packet2);
         runtime.registerFunction(0x0018A3F8u, ape2_sprite_alloc);
         runtime.registerFunction(0x0018ABD8u, ape2_sprite_packet);
