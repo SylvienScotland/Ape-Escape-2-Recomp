@@ -39,3 +39,9 @@ A release zip: `tools\package_release.ps1 -Version v1.0.0` (needs the game and t
 The game's own Options screen setting (4:3 / 16:9) is the same setting as F6.
 
 Ape Escape is copyright Sony Interactive Entertainment.
+
+## License
+
+This project's code is licensed under the GNU General Public License v3.0 (see [LICENSE](LICENSE)), the same as
+[PS2Recomp](https://github.com/ran-j/PS2Recomp), which it builds on. The bundled fonts and libraries keep their own
+licences (see [setup/THIRD_PARTY.txt](setup/THIRD_PARTY.txt)). No game data is included or licensed here.
