@@ -79,7 +79,19 @@ if (-not $RunOnly) {
 }
 $Ps2RecompDir = (Resolve-Path $Ps2RecompDir).Path
 $ToolBuild = "$Ps2RecompDir\out\tools"
-$RunBuild  = "$Ps2RecompDir\out\runner"
+. "$PSScriptRoot\runner_artifacts.ps1"
+$Mode = 'public'
+$PrivateRoot = ''
+if (-not $NoDecomp -and (Test-Path -LiteralPath "$DecompDir\src" -PathType Container)) {
+    $PrivateRoot = (Resolve-Path -LiteralPath $DecompDir).Path
+    $Mode = 'private'
+}
+$Layout = Get-RunnerLayout $Ps2RecompDir $Config $Mode
+$RunBuild = $Layout.Build
+Write-Host "Runner: $Mode ($Config) in $RunBuild"
+if (-not $RunOnly -and (Test-Path -LiteralPath $Layout.Receipt)) {
+    Remove-Item -LiteralPath $Layout.Receipt -Force
+}
 
 # 2. Build the recompiler
 if (-not $SkipToolBuild) {
@@ -134,28 +146,23 @@ foreach ($h in "ps2_recompiled_functions.h", "ps2_recompiled_stubs.h") { if (Cop
 Write-Host "generated files changed: $changed"
 # Game-specific overrides live in our repo
 foreach ($o in Get-ChildItem "$Repo\overrides\*.cpp" -ErrorAction SilentlyContinue) { [void](Copy-IfChanged $o.FullName $RunnerSrc) }
-# Functions rewritten in C from the (private) decomp repo, when it is next to this one; -NoDecomp leaves them out
-if (-not $NoDecomp -and (Test-Path "$DecompDir\src")) {
-    # as zz_ape2_*.cpp: those build on their own, outside the unity batches of generated code (patch 0031)
-    $n = 0
-    foreach ($o in Get-ChildItem "$DecompDir\src\decomp_*.cpp") { [void](Copy-IfChanged $o.FullName $RunnerSrc "zz_ape2_$($o.Name)"); $n++ }
-    foreach ($o in Get-ChildItem "$DecompDir\include\*.h") { [void](Copy-IfChanged $o.FullName $RunnerSrc); $n++ }
-    Write-Host "decomp: $n files from $DecompDir"
-} else {
-    Remove-Item "$RunnerSrc\zz_ape2_decomp_*", "$RunnerSrc\decomp_*.h" -ErrorAction SilentlyContinue
-}
 }
 
 # 5. Build the runner (this is the long one: ~8.5k generated files)
 if (-not $RunOnly) {
     Step "Building ps2EntryRunner ($Config)"
-    cmake -S $Ps2RecompDir -B $RunBuild -DPS2X_BUILD_RECOMP=OFF -DPS2X_BUILD_ANALYZER=OFF -DPS2X_BUILD_TEST=OFF -DPS2X_BUILD_STUDIO=OFF -DPS2X_ENABLE_AGRESSIVE_LOGS=OFF
+    $modeFile = Join-Path $RunBuild 'ape2-mode.txt'
+    if (Test-Path -LiteralPath $modeFile) { Remove-Item -LiteralPath $modeFile -Force }
+    cmake -S $Ps2RecompDir -B $RunBuild "-DCMAKE_PROJECT_PS2Runtime_INCLUDE:FILEPATH=$PSScriptRoot\runner_sources.cmake" "-DAPE2_PRIVATE_ROOT:PATH=$PrivateRoot" -DPS2X_BUILD_RECOMP=OFF -DPS2X_BUILD_ANALYZER=OFF -DPS2X_BUILD_TEST=OFF -DPS2X_BUILD_STUDIO=OFF -DPS2X_ENABLE_AGRESSIVE_LOGS=OFF
+    if ($LASTEXITCODE -ne 0) { throw 'Runner configuration failed' }
+    if ((Get-Content -LiteralPath $modeFile -Raw) -cne $Mode) { throw 'Unexpected runner build mode' }
     cmake --build $RunBuild --config $Config --target ps2EntryRunner --parallel
     # Without this a failed build silently boots the previous exe.
     if ($LASTEXITCODE -ne 0) { throw "ps2EntryRunner build failed (exit $LASTEXITCODE)" }
+    Write-RunnerReceipt $Layout
 }
-$Runner = Get-ChildItem -Recurse -Filter ps2EntryRunner.exe $RunBuild | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if (-not $Runner) { throw "ps2EntryRunner.exe not built" }
+Assert-RunnerFiles $Layout $Layout.Directory
+$Runner = Get-Item -LiteralPath $Layout.Exe
 Write-Host "Built: $($Runner.FullName)"
 
 # 6. First boot, with a log

@@ -16,7 +16,16 @@ launcher: Play, settings, save import from PCSX2 memory cards (`.ps2` or folder 
 repository's GitHub releases.
 
 Building the setup: `cmake -S setup -B out/setup` then `cmake --build out/setup --config Release`.
-A release zip: `tools\package_release.ps1 -Version v1.0.0` (needs the game and the setup built).
+
+### Building a release ZIP
+
+Build the runner with `tools\build_windows.ps1` using your usual arguments plus `-NoDecomp`. Then run `tools\package_release.ps1 -Version v1.0.0`. Both commands must use the same `-Config` (default `RelWithDebInfo`). The setup build remains separate.
+
+- Public and private runners use separate build trees under `PS2Recomp\out\runner-public` and `runner-private`. The first build in each tree is a full rebuild. Use the same mode and configuration with `-RunOnly`.
+- Optional sources now compile directly from the adjacent checkout. If migrating from an older build, move any previous `zz_ape2_decomp_*.cpp` and `decomp_*.h` copies out of `PS2Recomp\ps2xRuntime\src\runner` before configuring. The build lists leftovers and stops without deleting them.
+- Packaging requires the public runner's `ape2-build.json` and checks the configuration and SHA-256 hashes of the executable and DLLs before and after staging. This catches accidental substitutions. It does not authenticate the build or cover the setup program.
+
+Run `python tests/runner_sources.py` and `.\tests\runner_artifacts.ps1` on Windows to exercise these checks with synthetic inputs.
 
 ## Settings and keys
 

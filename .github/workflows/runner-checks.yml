@@ -1,0 +1,16 @@
+name: Runner isolation
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check packaging with placeholder files
+        shell: powershell
+        run: .\tests\runner_artifacts.ps1
+      - name: Build isolated sample targets
+        run: python tests/runner_sources.py

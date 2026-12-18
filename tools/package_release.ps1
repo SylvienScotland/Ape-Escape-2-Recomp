@@ -12,17 +12,15 @@
 param(
     [Parameter(Mandatory = $true)][string]$Version,
     [string]$Ps2RecompDir = "$PSScriptRoot\..\..\PS2Recomp",
-    [string]$Config = "RelWithDebInfo"
+    [ValidateSet("Debug", "RelWithDebInfo", "Release")][string]$Config = "RelWithDebInfo"
 )
 $ErrorActionPreference = "Stop"
 $Repo = (Resolve-Path "$PSScriptRoot\..").Path
 $Ps2RecompDir = (Resolve-Path $Ps2RecompDir).Path
-$Runner = "$Ps2RecompDir\out\runner\ps2xRuntime\$Config"
+. "$PSScriptRoot\runner_artifacts.ps1"
+$Layout = Get-RunnerLayout $Ps2RecompDir $Config public
+Assert-RunnerFiles $Layout $Layout.Directory
 $Setup = "$Repo\out\setup\Release\Ape2Setup.exe"
-if (-not (Test-Path "$Runner\ps2EntryRunner.exe")) { throw "Build the game first (tools\build_windows.ps1): $Runner" }
-if (Get-ChildItem "$Ps2RecompDir\ps2xRuntime\src\runner\zz_ape2_decomp_*.cpp" -ErrorAction SilentlyContinue) {
-    throw "This build has the private decomp in it; rebuild with tools\build_windows.ps1 -NoDecomp (releases are built from public sources only)"
-}
 if (-not (Test-Path $Setup)) { throw "Build the setup first (cmake -S setup -B out\setup; cmake --build out\setup --config Release)" }
 
 $Name = "Ape2Recomp-$Version"
@@ -31,8 +29,10 @@ if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
 New-Item -ItemType Directory -Force "$Stage\game", "$Stage\fonts" | Out-Null
 
 Copy-Item $Setup "$Stage\Ape2Setup.exe"
-Copy-Item "$Runner\ps2EntryRunner.exe" "$Stage\game\"
-Copy-Item "$Runner\*.dll" "$Stage\game\"
+foreach ($file in Get-RunnerFiles $Layout.Directory) {
+    Copy-Item -LiteralPath $file.FullName -Destination "$Stage\game"
+}
+Assert-RunnerFiles $Layout "$Stage\game"
 Copy-Item "$Repo\setup\assets\fonts\*.txt" "$Stage\fonts\"
 Copy-Item "$Repo\setup\THIRD_PARTY.txt" "$Stage\"
 Copy-Item "$Ps2RecompDir\LICENSE" "$Stage\LICENSE-PS2Recomp.txt"
