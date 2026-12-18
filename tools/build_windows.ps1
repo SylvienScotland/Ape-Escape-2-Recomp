@@ -138,7 +138,7 @@ foreach ($o in Get-ChildItem "$Repo\overrides\*.cpp" -ErrorAction SilentlyContin
 if (-not $NoDecomp -and (Test-Path "$DecompDir\src")) {
     # as zz_ape2_*.cpp: those build on their own, outside the unity batches of generated code (patch 0031)
     $n = 0
-    foreach ($o in Get-ChildItem "$DecompDir\src\*.cpp") { [void](Copy-IfChanged $o.FullName $RunnerSrc "zz_ape2_$($o.Name)"); $n++ }
+    foreach ($o in Get-ChildItem "$DecompDir\src\decomp_*.cpp") { [void](Copy-IfChanged $o.FullName $RunnerSrc "zz_ape2_$($o.Name)"); $n++ }
     foreach ($o in Get-ChildItem "$DecompDir\include\*.h") { [void](Copy-IfChanged $o.FullName $RunnerSrc); $n++ }
     Write-Host "decomp: $n files from $DecompDir"
 } else {
