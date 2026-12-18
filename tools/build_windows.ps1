@@ -21,12 +21,15 @@ param(
     [switch]$SkipRecomp,
     [switch]$NoRun,
     [switch]$RunOnly,  # just boot the already-built exe
+    [string]$DecompDir = "",  # private decomp repo (functions rewritten in C); default: next to this repo
+    [switch]$NoDecomp,  # build without it (release builds)
     [int]$RunSeconds = 0   # >0: kill the game after this many seconds and summarize perf into perf.txt
 )
 if ($RunOnly) { $SkipToolBuild = $true; $SkipRecomp = $true }
 
 $ErrorActionPreference = "Stop"
 $Repo = (Resolve-Path "$PSScriptRoot\..").Path
+if (-not $DecompDir) { $DecompDir = Join-Path (Split-Path $Repo -Parent) "Ape-Escape-2-Decomp" }
 $Elf = Join-Path $GameDir "SLUS_206.85"
 $ExpectedSha1 = "AEDE190625B1D96C725B28CA45CD3883EC266B23"
 
@@ -104,8 +107,9 @@ $RunnerSrc = "$Ps2RecompDir\ps2xRuntime\src\runner"
 $RunnerInc = "$Ps2RecompDir\ps2xRuntime\include"
 # Only copy files whose contents changed. The recompiler rewrites every file on each run, and a
 # blanket copy would make MSBuild rebuild all ~8.5k files even when one function changed.
-function Copy-IfChanged($src, $dstDir) {
-    $dst = Join-Path $dstDir (Split-Path $src -Leaf)
+function Copy-IfChanged($src, $dstDir, $name = "") {
+    if (-not $name) { $name = Split-Path $src -Leaf }
+    $dst = Join-Path $dstDir $name
     if (Test-Path $dst) {
         $a = Get-Item $src; $b = Get-Item $dst
         if ($a.Length -eq $b.Length -and
@@ -130,6 +134,16 @@ foreach ($h in "ps2_recompiled_functions.h", "ps2_recompiled_stubs.h") { if (Cop
 Write-Host "generated files changed: $changed"
 # Game-specific overrides live in our repo
 foreach ($o in Get-ChildItem "$Repo\overrides\*.cpp" -ErrorAction SilentlyContinue) { [void](Copy-IfChanged $o.FullName $RunnerSrc) }
+# Functions rewritten in C from the (private) decomp repo, when it is next to this one; -NoDecomp leaves them out
+if (-not $NoDecomp -and (Test-Path "$DecompDir\src")) {
+    # as zz_ape2_*.cpp: those build on their own, outside the unity batches of generated code (patch 0031)
+    $n = 0
+    foreach ($o in Get-ChildItem "$DecompDir\src\*.cpp") { [void](Copy-IfChanged $o.FullName $RunnerSrc "zz_ape2_$($o.Name)"); $n++ }
+    foreach ($o in Get-ChildItem "$DecompDir\include\*.h") { [void](Copy-IfChanged $o.FullName $RunnerSrc); $n++ }
+    Write-Host "decomp: $n files from $DecompDir"
+} else {
+    Remove-Item "$RunnerSrc\zz_ape2_decomp_*", "$RunnerSrc\decomp_*.h" -ErrorAction SilentlyContinue
+}
 }
 
 # 5. Build the runner (this is the long one: ~8.5k generated files)

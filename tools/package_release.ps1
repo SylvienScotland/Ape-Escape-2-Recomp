@@ -20,6 +20,9 @@ $Ps2RecompDir = (Resolve-Path $Ps2RecompDir).Path
 $Runner = "$Ps2RecompDir\out\runner\ps2xRuntime\$Config"
 $Setup = "$Repo\out\setup\Release\Ape2Setup.exe"
 if (-not (Test-Path "$Runner\ps2EntryRunner.exe")) { throw "Build the game first (tools\build_windows.ps1): $Runner" }
+if (Get-ChildItem "$Ps2RecompDir\ps2xRuntime\src\runner\zz_ape2_decomp_*.cpp" -ErrorAction SilentlyContinue) {
+    throw "This build has the private decomp in it; rebuild with tools\build_windows.ps1 -NoDecomp (releases are built from public sources only)"
+}
 if (-not (Test-Path $Setup)) { throw "Build the setup first (cmake -S setup -B out\setup; cmake --build out\setup --config Release)" }
 
 $Name = "Ape2Recomp-$Version"
