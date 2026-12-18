@@ -343,22 +343,3 @@ index 69dcb2e..c1f0ef8 100644
          if (IsKeyPressed(KEY_F8))
          {
              // 0075: F8 writes EE RAM to ramsnap_<n>.bin (snapshots to diff while changing a game setting).
-diff --git a/ps2xRuntime/src/runner/register_functions.cpp b/ps2xRuntime/src/runner/register_functions.cpp
-index 85cc2e3..2af582f 100644
---- a/ps2xRuntime/src/runner/register_functions.cpp
-+++ b/ps2xRuntime/src/runner/register_functions.cpp
-@@ -1,7 +1,7 @@
--#include "ps2_runtime.h"
--#include "runtime/ps2_memory.h"
--
--extern const uint32_t g_ps2RecompiledFunctionTableBase = 0x00000000u;
--extern const uint32_t g_ps2RecompiledFunctionTableEnd = 0x01000000u;
--extern const uint32_t g_ps2RecompiledFunctionTableSlotCount = (g_ps2RecompiledFunctionTableEnd - g_ps2RecompiledFunctionTableBase) >> 2;
-+#include "ps2_runtime.h"
-+#include "runtime/ps2_memory.h"
-+
-+extern const uint32_t g_ps2RecompiledFunctionTableBase = 0x00000000u;
-+extern const uint32_t g_ps2RecompiledFunctionTableEnd = 0x01000000u;
-+extern const uint32_t g_ps2RecompiledFunctionTableSlotCount = (g_ps2RecompiledFunctionTableEnd - g_ps2RecompiledFunctionTableBase) >> 2;
- PS2Runtime::RecompiledFunction g_ps2RecompiledFunctionTable[g_ps2RecompiledFunctionTableSlotCount] = {};
-\ No newline at end of file
